@@ -80,7 +80,7 @@
   select,input[type=search]{font:inherit;font-size:14px;border:1px solid var(--line);border-radius:10px;padding:6px 10px;background:#fff}
   .bar .grow{flex:1}
 
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px;align-items:start}
   .room{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;border-top:4px solid var(--off)}
   .room.anyon{border-top-color:var(--on)}
   .room.offline{border-top-color:var(--na);background:#fafbfc}
@@ -99,6 +99,12 @@
   .fixnote b{font-weight:600}
   .fixnote .tk{border-top:1px dashed #e0c7ee;margin-top:5px;padding-top:5px}
   .fixnote .tk:first-of-type{border-top:0;margin-top:2px;padding-top:0}
+  .fixnote summary{cursor:pointer;list-style:none}
+  .fixnote summary::-webkit-details-marker{display:none}
+  .fixnote summary::after{content:' ▾ ดูรายละเอียด';font-weight:400;opacity:.8}
+  .fixnote details[open] summary::after{content:' ▴ ซ่อน'}
+  .fixnote .more{margin-top:3px}
+  .fixnote details[open] + .brief{display:none}
   .fixnote .st{display:inline-block;background:#fff;border-radius:99px;padding:0 8px;font-weight:600;margin-left:4px}
   .fixnote a,.replink{color:var(--fix);font-weight:600}
   .replink{display:inline-block;margin-top:8px;font-size:12.5px;text-decoration:none}
@@ -277,10 +283,12 @@ function devRow(icon, label, on, sinceIso, amps, d, surveyVal) {
 
 function fixNote(d) {
   if (!pendingFix(d)) return '';
-  const tks = (d.repair.tickets || []).map(t => `<div class="tk"><a href="${esc(S.repairWeb)}board.html" target="_blank" rel="noopener">${esc(t.id)}</a><span class="st">${esc(t.status)}</span>
-    <br>${esc(t.items)}${t.detail ? ' — ' + esc(t.detail) : ''}
-    <br>แจ้งมา ${Number(t.days) || 0} วัน${t.by ? ' · โดย ' + esc(t.by) : ''}${t.assignee ? '<br>ผู้ดูแล: ' + esc(t.assignee) : ''}${t.note ? '<br>หมายเหตุ: ' + esc(t.note) : ''}</div>`).join('');
-  return `<div class="fixnote">🔧 <b>รอซ่อม ${(d.repair.tickets || []).length} ใบ</b> (จากระบบแจ้งซ่อม)${tks}</div>`;
+  const list = d.repair.tickets || [];
+  const tks = list.map(t => `<div class="tk"><a href="${esc(S.repairWeb)}board.html" target="_blank" rel="noopener">${esc(t.id)}</a><span class="st">${esc(t.status)}</span>
+    <br>${esc(t.items)} · แจ้งมา ${Number(t.days) || 0} วัน
+    <div class="more">${t.detail ? 'อาการ: ' + esc(t.detail) : ''}${t.by ? '<br>ผู้แจ้ง: ' + esc(t.by) : ''}${t.assignee ? '<br>ผู้ดูแล: ' + esc(t.assignee) : ''}${t.note ? '<br>หมายเหตุ: ' + esc(t.note) : ''}</div></div>`).join('');
+  const brief = list.map(t => `<div class="tk"><a href="${esc(S.repairWeb)}board.html" target="_blank" rel="noopener">${esc(t.id)}</a><span class="st">${esc(t.status)}</span><br>${esc(t.items)} · ${Number(t.days) || 0} วัน</div>`).join('');
+  return `<div class="fixnote"><details><summary>🔧 <b>รอซ่อม ${list.length} ใบ</b></summary>${tks}</details><div class="brief">${brief}</div></div>`;
 }
 const repLink = d => d.roomNo ? `<a class="replink" href="${esc(S.repairWeb)}?room=${encodeURIComponent(d.roomNo)}" target="_blank" rel="noopener">🔧 แจ้งซ่อมห้องนี้</a>` : '';
 

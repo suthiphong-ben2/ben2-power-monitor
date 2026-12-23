@@ -3,7 +3,7 @@
  * Backend: Google Sheets + Apps Script (ผูกกับสเปรดชีต: ส่วนขยาย > Apps Script)
  *
  * ชีตที่ใช้ (setup() สร้างให้)
- *   Rooms   — รายชื่อห้อง ดึงจาก "แบบสำรวจสถานะอุปกรณ์สื่อภายในห้องเรียนและห้องปฎิบัติการ" (ระบบแจ้งซ่อม)
+ *   Rooms   — รายชื่อห้อง ดึงจาก API ของระบบแจ้งซ่อม (ben2-media-repair) ทุกเช้า
  *             เลขห้อง / ชื่อห้อง / อาคาร / ชั้น / มีโปรเจกเตอร์-เครื่องเสียงไหม / อาการที่แจ้ง / สถานะการซ่อม
  *             ช่อง monitor (TRUE/FALSE) = ห้องนี้อยู่ในแผนติดเซนเซอร์ไหม (แก้เองได้ ซิงก์ใหม่ไม่ทับ)
  *   Devices — 1 แถวต่อ 1 บอร์ด  แอดมินพิมพ์แค่ "roomNo" (เลขห้อง เช่น 122) ระบบดึงชื่อห้อง/อาคาร/ชั้นจาก Rooms ให้
@@ -29,9 +29,9 @@ const CONFIG = {
   DASHBOARD_URL: '',             // ใส่ลิงก์แดชบอร์ด (GitHub Pages) เพื่อแนบท้ายข้อความ LINE
 
   // ---- เชื่อมกับระบบแจ้งซ่อม ----
-  REPAIR_SPREADSHEET_ID: '1C2uPAOLOO_z491LHf6z6vI_sHh1fpDIGLGPzG8FNSE8', // แบบสำรวจสถานะอุปกรณ์สื่อฯ
-  REPAIR_SHEET_NAME: '',         // เว้นว่าง = เลือกชีต "สำรวจ ณ เดือน ..." ที่ใหม่ที่สุดให้อัตโนมัติ
-  SYNC_ROOMS_HOUR: 6,            // ซิงก์รายชื่อห้อง/สถานะซ่อมทุกวันตอน 06:xx
+  REPAIR_API_URL: 'https://script.google.com/macros/s/AKfycbxfxKTDo5vN5lgi3y6fycZTuVTTGZtfSs9zB4K6fA1rJ0cZwo2eonWQMgSsVF2yZPoKEg/exec', // API ระบบแจ้งซ่อม
+  REPAIR_WEB_URL: 'https://suthiphong-ben2.github.io/ben2-media-repair/',  // หน้าเว็บระบบแจ้งซ่อม (ใช้ทำลิงก์)
+  SYNC_ROOMS_HOUR: 6,            // ซิงก์รายชื่อห้อง/สถานะอุปกรณ์ทุกวันตอน 06:xx
 };
 
 const SHEET_ROOMS = 'Rooms';
@@ -81,42 +81,48 @@ function ensureSheet_(ss, name, headers) {
 }
 
 /* ================================================================
- *  ดึงข้อมูลจากระบบแจ้งซ่อม → ชีต Rooms
+ *  ดึงข้อมูลจากระบบแจ้งซ่อม (ben2-media-repair) ผ่าน API ?action=board
+ *  - รายชื่อห้อง + สถานะอุปกรณ์ (มี/ชำรุด/ไม่มี) → ชีต Rooms (ซิงก์ทุกเช้า)
+ *  - ใบแจ้งซ่อมที่ยังไม่ปิด → ดึงสดทุกครั้งที่แดชบอร์ดขอ (แคช 60 วินาที)
  * ================================================================ */
-const THAI_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const EQ_NAME = { '0': 'ไม่มี', '1': 'มี', '2': 'ชำรุด' };   // รหัสใน eq ของระบบแจ้งซ่อม
+// ลำดับใน eq: โปรเจคเตอร์, จอรับภาพ, เครื่องเสียง, ลำโพง, สายสัญญาณภาพ (HDMI)
 
-/** หาชีตสำรวจที่ใหม่ที่สุด จากชื่อชีต เช่น " สำรวจ ณ เดือน ก.พ.2569" (ข้ามชีตที่เป็น "สำเนาของ ...") */
-function pickSurveySheet_(src) {
-  if (CONFIG.REPAIR_SHEET_NAME) return src.getSheetByName(CONFIG.REPAIR_SHEET_NAME);
-  let best = null, bestScore = -1;
-  src.getSheets().forEach(sh => {
-    const name = sh.getName().trim();
-    if (name.indexOf('สำรวจ') < 0 || name.indexOf('สำเนา') >= 0) return;
-    const y = (name.match(/25\d\d/) || [])[0];
-    if (!y) return;
-    const m = THAI_MONTHS.findIndex(mm => name.indexOf(mm) >= 0);
-    const score = Number(y) * 12 + Math.max(m, 0);
-    if (score > bestScore) { bestScore = score; best = sh; }
-  });
-  return best;
+function fetchRepairBoard_(useCache) {
+  const cache = CacheService.getScriptCache();
+  if (useCache) {
+    const hit = cache.get('repair_board');
+    if (hit) return JSON.parse(hit);
+  }
+  const res = UrlFetchApp.fetch(CONFIG.REPAIR_API_URL + '?action=board', { muteHttpExceptions: true, followRedirects: true });
+  let txt = res.getContentText().trim();
+  const a = txt.indexOf('{'), b = txt.lastIndexOf('}');      // รองรับทั้ง JSON และ JSONP
+  const body = JSON.parse(txt.slice(a, b + 1));
+  if (!body.ok) throw new Error('ระบบแจ้งซ่อมตอบกลับผิดพลาด: ' + (body.error || res.getResponseCode()));
+  const d = body.data;
+  const slim = {                                               // เก็บเฉพาะที่ใช้ ให้พอดีกับแคช
+    rooms: d.rooms.map(r => ({ code: r.code, name: r.name, building: r.building, eq: r.eq })),
+    buildings: (d.buildings || []).map(x => ({ code: x.code, name: x.name })),
+    tickets: (d.tickets || []).map(t => ({ id: t.id, room: t.room, items: t.items, severity: t.severity,
+      status: t.status, detail: t.detail, reportedAt: t.reportedAt, days: t.days,
+      assignee: t.assignee || '', note: t.note || '', by: t.by || '' })),
+    updatedAt: d.updatedAt,
+  };
+  try { cache.put('repair_board', JSON.stringify(slim), 60); } catch (e) { /* ใหญ่เกินแคชก็ข้ามไป */ }
+  return slim;
+}
+
+function ticketsByRoom_(board) {
+  const m = {};
+  board.tickets.forEach(t => { const k = String(t.room || '').trim(); if (k) (m[k] = m[k] || []).push(t); });
+  return m;
 }
 
 function syncRooms() {
-  const src = SpreadsheetApp.openById(CONFIG.REPAIR_SPREADSHEET_ID);
-  const sheet = pickSurveySheet_(src);
-  if (!sheet) throw new Error('ไม่พบชีตสำรวจในไฟล์แจ้งซ่อม — ตั้ง CONFIG.REPAIR_SHEET_NAME เอง');
-  const v = sheet.getDataRange().getDisplayValues();
-
-  // หาแถวหัวตาราง ("เลขห้อง") และแถวหัวย่อย (โปรเจคเตอร์, เครื่องเสียง, ...)
-  const hr = v.findIndex(r => String(r[0]).trim() === 'เลขห้อง');
-  if (hr < 0) throw new Error('ไม่พบหัวตาราง "เลขห้อง" ในชีต ' + sheet.getName());
-  const head = v[hr].map(s => String(s).trim()), sub = (v[hr + 1] || []).map(s => String(s).trim());
-  const col = (row, kw) => row.findIndex(s => s.indexOf(kw) >= 0);
-  const C = {
-    room: 1,
-    proj: col(sub, 'โปรเจค'), amp: col(sub, 'เครื่องเสียง'), speaker: col(sub, 'ลำโพง'), hdmi: col(sub, 'HDMI'),
-    problem: col(head, 'หมายเหตุ'), reporter: col(head, 'ผู้แจ้ง'), status: col(head, 'สถานะการซ่อม'),
-  };
+  const board = fetchRepairBoard_(false);
+  const bName = {};
+  board.buildings.forEach(b => { bName[String(b.code)] = b.name || ('อาคาร ' + b.code); });
+  const open = ticketsByRoom_(board);
 
   // เก็บค่า monitor เดิมไว้ (ซิงก์ใหม่ไม่ทับค่าที่แอดมินแก้)
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -127,29 +133,27 @@ function syncRooms() {
   for (let i = 1; i < old.length; i++) if (old[i][OH.roomNo] !== '') keepMonitor[String(old[i][OH.roomNo])] = old[i][OH.monitor];
 
   const now = new Date(), seen = {}, out = [];
-  for (let i = hr + 2; i < v.length; i++) {
-    const r = v[i];
-    const roomNo = String(r[0] || '').trim();
-    if (!/^\d{3}$/.test(roomNo) || seen[roomNo]) continue;       // ข้ามแถวไม่มีเลขห้อง / ซ้ำ
+  board.rooms.forEach(r => {
+    const roomNo = String(r.code || '').trim();
+    if (!roomNo || seen[roomNo]) return;
     seen[roomNo] = true;
-    const get = c => (c >= 0 ? String(r[c] || '').trim() : '');
-    const room = get(C.room) || ('ห้อง ' + roomNo);
-    const proj = get(C.proj), amp = get(C.amp), status = get(C.status), problem = get(C.problem);
+    const eq = String(r.eq || '').padEnd(5, '0');
+    const proj = EQ_NAME[eq[0]], amp = EQ_NAME[eq[2]];
     const has = s => s === 'มี' || s === 'ชำรุด';
-    const broken = [proj, amp].indexOf('ชำรุด') >= 0;
-    const repairState = /รอ|ส่งซ่อม/.test(status) || ((broken || problem) && !status) ? 'pending'
-                      : (broken || problem) ? 'done' : '';
+    const t = (open[roomNo] || [])[0];                          // ใบแจ้งซ่อมล่าสุดที่ยังไม่ปิด
     const monitor = roomNo in keepMonitor && keepMonitor[roomNo] !== ''
       ? keepMonitor[roomNo] === true || String(keepMonitor[roomNo]).toUpperCase() === 'TRUE'
-      : /^ม\.\s?\d/.test(room) && (has(proj) || has(amp));          // ค่าเริ่มต้น: ห้องเรียน ม.x/x ที่มีอุปกรณ์
-    out.push([roomNo, room, 'อาคาร ' + roomNo[0], roomNo[1], proj, amp, get(C.speaker), get(C.hdmi),
-              problem, get(C.reporter), status, repairState, monitor, sheet.getName().trim(), now]);
-  }
+      : /^ม\.\s?\d/.test(r.name) && (has(proj) || has(amp));    // ค่าเริ่มต้น: ห้องเรียน ม.x/x ที่มีอุปกรณ์
+    out.push([roomNo, r.name || ('ห้อง ' + roomNo), bName[String(r.building)] || ('อาคาร ' + r.building),
+              /^\d{3}$/.test(roomNo) ? roomNo[1] : '', proj, amp, EQ_NAME[eq[3]], EQ_NAME[eq[4]],
+              t ? t.detail : '', t ? t.by : '', t ? t.status : '', t ? 'pending' : '',
+              monitor, 'ระบบแจ้งซ่อม ' + board.updatedAt, now]);
+  });
 
   if (old.length > 1) dst.getRange(2, 1, old.length - 1, dst.getLastColumn()).clearContent();
   if (out.length) dst.getRange(2, 1, out.length, ROOM_HEADERS.length).setValues(out);
-  Logger.log('ซิงก์ ' + out.length + ' ห้องจากชีต "' + sheet.getName().trim() + '" — ติดเซนเซอร์ (monitor) ' +
-             out.filter(r => r[12] === true).length + ' ห้อง');
+  Logger.log('ซิงก์ ' + out.length + ' ห้องจากระบบแจ้งซ่อม — ติดเซนเซอร์ (monitor) ' +
+             out.filter(r => r[12] === true).length + ' ห้อง, ใบแจ้งซ่อมค้าง ' + board.tickets.length + ' ใบ');
 }
 
 function readRooms_() {
@@ -164,8 +168,6 @@ function readRooms_() {
     map[no] = {
       roomNo: no, room: String(v[i][H.room]), building: String(v[i][H.building]), floor: String(v[i][H.floor]),
       projector: String(v[i][H.projector]), amp: String(v[i][H.amp]),
-      problem: String(v[i][H.problem]), reporter: String(v[i][H.reporter]),
-      repairStatus: String(v[i][H.repairStatus]), repairState: String(v[i][H.repairState]),
       monitor: v[i][H.monitor] === true || String(v[i][H.monitor]).toUpperCase() === 'TRUE',
     };
   }
@@ -265,10 +267,13 @@ function getStatus_() {
   const withSensor = {};
   devices.forEach(d => { if (d.roomNo) withSensor[d.roomNo] = true; });
 
+  // ใบแจ้งซ่อมดึงสดจากระบบแจ้งซ่อม (แคช 60 วิ) ถ้าดึงไม่ได้ ยังแสดงสถานะเซนเซอร์ได้ตามปกติ
+  let open = {}, repairError = '';
+  try { open = ticketsByRoom_(fetchRepairBoard_(true)); } catch (e) { repairError = String(e); }
   const repairOf = no => {
-    const x = rooms[no];
-    return x ? { projector: x.projector, amp: x.amp, problem: x.problem, reporter: x.reporter,
-                 status: x.repairStatus, state: x.repairState } : null;
+    const x = rooms[no], t = open[no] || [];
+    if (!x && !t.length) return null;
+    return { projector: x ? x.projector : '', amp: x ? x.amp : '', tickets: t, state: t.length ? 'pending' : '' };
   };
   const out = devices.map(d => ({
     id: d.id, roomNo: d.roomNo, room: d.room, building: d.building, floor: d.floor, note: d.note,
@@ -284,7 +289,8 @@ function getStatus_() {
     out.push({ id: '', roomNo: no, room: x.room, building: x.building, floor: x.floor, note: '',
                installed: false, online: false, proj: false, amp: false, repair: repairOf(no) });
   });
-  return { ok: true, now: now.toISOString(), afterHours: isAfterHours_(now), devices: out };
+  return { ok: true, now: now.toISOString(), afterHours: isAfterHours_(now), devices: out,
+           repairWeb: CONFIG.REPAIR_WEB_URL, repairError };
 }
 
 function readDevices_(rooms) {

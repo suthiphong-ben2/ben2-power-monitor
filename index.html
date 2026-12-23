@@ -93,6 +93,12 @@
   .offnote{margin-top:8px;font-size:12.5px;color:var(--na)}
   .fixnote{margin-top:8px;font-size:12.5px;background:var(--fixbg);color:var(--fix);border-radius:8px;padding:5px 8px;line-height:1.4}
   .fixnote b{font-weight:600}
+  .fixnote .tk{border-top:1px dashed #e0c7ee;margin-top:5px;padding-top:5px}
+  .fixnote .tk:first-of-type{border-top:0;margin-top:2px;padding-top:0}
+  .fixnote .st{display:inline-block;background:#fff;border-radius:99px;padding:0 8px;font-weight:600;margin-left:4px}
+  .fixnote a,.replink{color:var(--fix);font-weight:600}
+  .replink{display:inline-block;margin-top:8px;font-size:12.5px;text-decoration:none}
+  .replink:hover,.fixnote a:hover{text-decoration:underline}
 
   section.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:22px 0 0}
   section.panel:last-of-type{margin-bottom:30px}
@@ -164,7 +170,7 @@
     <div id="usage" class="empty">กำลังโหลด…</div>
   </section>
 </main>
-<footer>อัปเดตอัตโนมัติทุก 30 วินาที · บอร์ดส่งสัญญาณทุก 5 นาที และทันทีเมื่อเปิด/ปิดเครื่อง · ข้อมูลแจ้งซ่อมซิงก์ทุกเช้า</footer>
+<footer>อัปเดตอัตโนมัติทุก 30 วินาที · บอร์ดส่งสัญญาณทุก 5 นาที และทันทีเมื่อเปิด/ปิดเครื่อง · ใบแจ้งซ่อมดึงสดจากระบบแจ้งซ่อม</footer>
 
 <section id="tv" aria-label="โหมดจอใหญ่">
   <div class="tvtop">
@@ -189,7 +195,8 @@ const API_URL = 'https://script.google.com/macros/s/AKfycby-VPo1iIn5Ynh23g9JbEN3
 const REFRESH_MS = 30000;
 const USAGE_REFRESH_MS = 5 * 60000;
 
-const S = { devices: [], usage: null, filter: 'all', building: '', q: '', afterHours: false };
+const S = { devices: [], usage: null, filter: 'all', building: '', q: '', afterHours: false,
+            repairWeb: 'https://suthiphong-ben2.github.io/ben2-media-repair/' };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cmp = (a, b) => String(a || '').localeCompare(String(b || ''), 'th', {numeric:true});
@@ -206,6 +213,7 @@ async function loadStatus() {
   try {
     const d = API_URL ? await api('status') : demoStatus();
     S.devices = d.devices; S.afterHours = d.afterHours;
+    if (d.repairWeb) S.repairWeb = d.repairWeb.replace(/\/?$/, '/');
     $('updated').textContent = 'อัปเดต ' + new Date().toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit', second:'2-digit'}) + ' น.';
     fillBuildings(); render(); renderTV();
     $('tvUpd').textContent = $('updated').textContent;
@@ -265,10 +273,12 @@ function devRow(icon, label, on, sinceIso, amps, d, surveyVal) {
 
 function fixNote(d) {
   if (!pendingFix(d)) return '';
-  const r = d.repair;
-  const broken = [r.projector === 'ชำรุด' ? 'โปรเจกเตอร์' : '', r.amp === 'ชำรุด' ? 'เครื่องเสียง' : ''].filter(Boolean).join(', ');
-  return `<div class="fixnote">🔧 <b>รอซ่อม</b>${broken ? ' · ' + esc(broken) : ''}${r.problem ? '<br>อาการ: ' + esc(r.problem) : ''}${r.status ? '<br>สถานะ: ' + esc(r.status) : ''}${r.reporter ? '<br>ผู้แจ้ง: ' + esc(r.reporter) : ''}</div>`;
+  const tks = (d.repair.tickets || []).map(t => `<div class="tk"><a href="${esc(S.repairWeb)}board.html" target="_blank" rel="noopener">${esc(t.id)}</a><span class="st">${esc(t.status)}</span>
+    <br>${esc(t.items)}${t.detail ? ' — ' + esc(t.detail) : ''}
+    <br>แจ้งมา ${Number(t.days) || 0} วัน${t.by ? ' · โดย ' + esc(t.by) : ''}${t.assignee ? '<br>ผู้ดูแล: ' + esc(t.assignee) : ''}${t.note ? '<br>หมายเหตุ: ' + esc(t.note) : ''}</div>`).join('');
+  return `<div class="fixnote">🔧 <b>รอซ่อม ${(d.repair.tickets || []).length} ใบ</b> (จากระบบแจ้งซ่อม)${tks}</div>`;
 }
+const repLink = d => d.roomNo ? `<a class="replink" href="${esc(S.repairWeb)}?room=${encodeURIComponent(d.roomNo)}" target="_blank" rel="noopener">🔧 แจ้งซ่อมห้องนี้</a>` : '';
 
 function render() {
   const ds = S.devices, inst = ds.filter(d => d.installed);
@@ -294,6 +304,7 @@ function render() {
       ${d.installed && !d.online ? `<div class="offnote">📡 ขาดการติดต่อ · ล่าสุด ${hhmm(d.lastSeen)}</div>` : ''}
       ${!d.installed ? '<div class="offnote">ยังไม่ติดเซนเซอร์</div>' : ''}
       ${fixNote(d)}
+      ${repLink(d)}
     </div>`;
   }).join('') : '<div class="empty">ไม่มีห้องที่ตรงกับตัวกรอง</div>';
 }
@@ -343,10 +354,9 @@ $('q').addEventListener('input', e => { S.q = e.target.value.trim(); render(); }
    รายชื่อห้องเรียนจริงจากแบบสำรวจ ก.พ.2569 ของระบบแจ้งซ่อม ส่วนสถานะเปิด/ปิดเป็นค่าสุ่ม */
 const DEMO_ROOMS = '122 ม.5/5,123 ม.5/6,124 ม.5/7,131 ม.5/1,132 ม.5/2,133 ม.5/3,134 ม.5/4,141 ม.3/2,142 ม.3/5,143 ม.3/7,144 ม.3/8,151 ม.3/1,152 ม.2/8,153 ม.2/9,154 ม.2/10,225 ม.6/7,226 ม.6/6,227 ม.6/5,228 ม.6/4,231 ม.4/1,232 ม.4/2,233 ม.4/3,234 ม.4/4,235 ม.4/5,236 ม.6/1,241 ม.3/3,242 ม.3/4,245 ม.3/9,246 ม.3/10,247 ม.4/6,248 ม.4/7,251 ม.2/1,252 ม.2/2,254 ม.2/7,255 ม.2/6,256 ม.2/5,257 ม.2/4,316 ม.6/9,325 ม.6/3,326 ม.6/2,354 ม.2/3,524 ม.3/6,525 ม.1/6,526 ม.1/5,527 ม.1/4,528 ม.1/3,532 ม.1/1,533 ม.1/2,534 ม.1/10,535 ม.1/9,536 ม.1/8,537 ม.1/7';
 const DEMO_FIX = {
-  '525': { projector: 'ชำรุด', amp: 'มี', problem: 'โปรเจ็คเตอร์ ภาพมัว สีไม่ชัดเจน', reporter: 'ครูนภาพร', status: 'แก้ไขแล้ว ติดตั้งเครื่องเสียงให้ใหม่ ส่วนโปรเจ็คเตอร์รอเปลี่ยน', state: 'pending' },
-  '532': { projector: 'มี', amp: 'ชำรุด', problem: 'ไมโครโฟนพังใช้งานไม่ได้', reporter: 'ครูจริยา', status: 'ตรวจสอบแล้ว เครื่องเสียงไฟไม่เข้า ต้องส่งซ่อม', state: 'pending' },
-  '153': { projector: 'มี', amp: 'ชำรุด', problem: 'เครื่องเสียงชำรุด', reporter: 'ศราวุฒิ', status: 'ตรวจสอบแล้ว จุดเสียบไมค์ให้ใช้ตรงหน้าห้องเรียนก่อนครับ รอพิจารณา', state: 'pending' },
-  '141': { projector: 'มี', amp: 'ชำรุด', problem: 'สาย HDMI เชื่อมต่อไม่เสถียร', reporter: 'จีรพัฒน์', status: 'อาการเป็นที่สายHDMI ติดๆดับ รอเปลี่ยนสายใหม่', state: 'pending' },
+  '254': [{ id: 'RP2569-0030', status: 'กำลังดำเนินการ', items: 'โปรเจคเตอร์, เครื่องเสียง, สายสัญญาณภาพ (HDMI)', detail: 'ใช้งานไม่ได้', days: 22, by: 'ครูผู้แจ้ง (ตัวอย่าง)', note: 'รอจัดซื้อใหม่' }],
+  '123': [{ id: 'RP2569-0027', status: 'กำลังดำเนินการ', items: 'เครื่องเสียง', detail: 'ไมค์ช็อต ใช้ไม่ได้', days: 9, by: 'ครูผู้แจ้ง (ตัวอย่าง)' }],
+  '532': [{ id: 'RP2569-0025', status: 'รอดำเนินการ', items: 'เครื่องเสียง', detail: 'ไฟไม่เข้า', days: 5, by: 'ครูผู้แจ้ง (ตัวอย่าง)' }],
 };
 let DEMO = null;
 function demoStatus() {
@@ -355,7 +365,8 @@ function demoStatus() {
     const now = Date.now();
     DEMO = DEMO_ROOMS.split(',').map((s, k) => {
       const [roomNo, room] = s.split(' ');
-      const repair = DEMO_FIX[roomNo] || { projector: 'มี', amp: 'มี', problem: '', reporter: '', status: 'ปกติ', state: '' };
+      const tk = DEMO_FIX[roomNo] || [];
+      const repair = { projector: roomNo === '254' ? 'ชำรุด' : 'มี', amp: tk.length ? 'ชำรุด' : 'มี', tickets: tk, state: tk.length ? 'pending' : '' };
       const base = { roomNo, room, building: 'อาคาร ' + roomNo[0], floor: roomNo[1], note: '', repair };
       if (rnd() < 0.15) return { ...base, id: '', installed: false, online: false, proj: false, amp: false };
       const online = rnd() > 0.06, proj = rnd() < 0.3, amp = rnd() < 0.2;

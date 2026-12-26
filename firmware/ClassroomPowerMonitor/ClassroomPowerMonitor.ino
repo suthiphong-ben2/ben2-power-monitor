@@ -32,7 +32,7 @@ const int PIN_AMP  = 35;   // ขา ADC1 — CT ของเครื่อง�
 // ---- แบตเตอรี่สำรอง / ตรวจคัตเอาต์ ----
 // ต่อ 5V จากอะแดปเตอร์ (ก่อนเข้าโมดูล UPS) ผ่านตัวแบ่งแรงดัน 10k/20k เข้าขานี้ — มีไฟ = HIGH, คัตเอาต์ปิด = LOW
 // ขานี้ต้องเป็นขา RTC (GPIO 32/33/25/26/27...) เพื่อใช้ปลุกบอร์ดจาก deep sleep
-const bool USE_MAINS_SENSE = true;   // ห้องที่ไม่ได้ใส่แบต หรือดึงไฟเลี้ยงจากก่อนคัตเอาต์ ให้ใส่ false
+const bool USE_MAINS_SENSE = false;   // ห้องที่ไม่ได้ใส่แบต หรือดึงไฟเลี้ยงจากก่อนคัตเอาต์ ให้ใส่ false
 const int  PIN_MAINS       = 33;
 const unsigned long MAINS_LOST_MS        = 1500;    // ไฟหายต่อเนื่องเกินนี้ = คัตเอาต์ถูกปิด (กันไฟกระพริบ)
 const unsigned long POWER_LOST_REPORT_MS = 90000;   // ใช้แบตพยายามส่งรายงานได้นานสุด 90 วินาที แล้วหลับ
@@ -47,7 +47,7 @@ const float TH_AMP      = 0.08;
 const float NOISE_FLOOR = 0.02;   // ค่าที่ต่ำกว่านี้ถือว่าเป็น 0 (สัญญาณรบกวน)
 
 const unsigned long READ_EVERY_MS      = 5000;                 // อ่านค่าทุก 5 วินาที
-const unsigned long HEARTBEAT_EVERY_MS = 5UL * 60UL * 1000UL;  // รายงานว่ายังออนไลน์ทุก 5 นาที
+const unsigned long HEARTBEAT_EVERY_MS = 1UL * 60UL * 1000UL;  // รายงานว่ายังออนไลน์ทุก 1 นาที (เงียบเกิน 3 นาที = คัตเอาต์ปิด)
 const unsigned long RETRY_EVERY_MS     = 10000;                // ส่งไม่สำเร็จ ลองใหม่ทุก 10 วินาที
 const unsigned long WIFI_RESTART_MS    = 10UL * 60UL * 1000UL; // หลุด WiFi นานเกิน 10 นาที → รีสตาร์ทบอร์ด
 const int           STABLE_READS       = 3;                    // ต้องเห็นสถานะใหม่ติดกัน 3 ครั้ง (~15 วิ) จึงนับว่าเปลี่ยน

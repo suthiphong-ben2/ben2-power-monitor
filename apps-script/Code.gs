@@ -24,7 +24,8 @@ const CONFIG = {
   TIMEZONE: 'Asia/Bangkok',
   SCHOOL_START: '07:00',         // ก่อนเวลานี้ถือว่า "นอกเวลาเรียน"
   ALERT_AFTER: '16:30',          // จ-ศ หลังเวลานี้ ถ้ายังเปิดอยู่ → แจ้ง LINE
-  OFFLINE_MINUTES: 12,           // ไม่ได้ยินจากบอร์ดเกินนี้ = ออฟไลน์ (บอร์ดส่ง heartbeat ทุก 5 นาที)
+  OFFLINE_MINUTES: 3,            // ไม่ได้ยินจากบอร์ดเกินนี้ = ไม่มีไฟเข้าบอร์ด (บอร์ดส่ง heartbeat ทุก 1 นาที)
+  SILENT_IS_CUTOFF: true,        // บอร์ดไม่มีแบต: เงียบเกิน OFFLINE_MINUTES ให้ถือว่าคัตเอาต์ถูกปิด
   MAX_LINE_PER_DAY: 2,           // จำกัดจำนวนข้อความ LINE ต่อวัน (ประหยัดโควตาแพ็กเกจฟรี)
   DASHBOARD_URL: '',             // ใส่ลิงก์แดชบอร์ด (GitHub Pages) เพื่อแนบท้ายข้อความ LINE
 
@@ -383,6 +384,7 @@ function getUsage_(days) {
 /* ---------------- แจ้งเตือน LINE (ตัวตั้งเวลาเรียกทุก 10 นาที) ---------------- */
 function checkAlerts() {
   const now = new Date();
+  markSilentAsCutoff_(now);
   if (!isAfterHours_(now)) return;
 
   const today = Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd');
@@ -419,6 +421,45 @@ function checkAlerts() {
     stillOn.concat(lostButOn).forEach(d => sh.getRange(d.row, col).setValue(today));
   }
   cleanupCounters_(today);
+}
+
+/* บอร์ดที่ไม่มีแบตสำรองจะดับไปพร้อมคัตเอาต์ จึงส่งรายงานตอนไฟหายไม่ได้
+   ถ้าเงียบเกิน OFFLINE_MINUTES ให้บันทึกว่าไฟถูกตัด ณ เวลาที่ได้ยินครั้งล่าสุด
+   (และถ้าตอนนั้นโปรเจกเตอร์ยังเปิดอยู่ = ตัดไฟขณะเปิด) */
+function markSilentAsCutoff_(now) {
+  if (!CONFIG.SILENT_IS_CUTOFF) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_DEVICES);
+    if (!sh || sh.getLastRow() < 2) return;
+    const data = sh.getDataRange().getValues();
+    const H = {}; data[0].forEach((h, i) => H[h] = i);
+    if (H.power === undefined) return;
+    const logs = [];
+    for (let i = 1; i < data.length; i++) {
+      const r = data[i];
+      if (!r[H.id]) continue;
+      const last = r[H.lastSeen] instanceof Date ? r[H.lastSeen] : null;
+      if (!last || now - last < CONFIG.OFFLINE_MINUTES * 60000) continue;
+      if (r[H.power] !== '' && Number(r[H.power]) === 0) continue;   // บันทึกไปแล้ว
+      const id = String(r[H.id]), room = String(r[H.room] || '');
+      if (Number(r[H.proj]) === 1) logs.push([last, id, room, 'proj', 'CUT_ON', '']);
+      if (Number(r[H.proj]) === 1) logs.push([last, id, room, 'proj', 'OFF', minutesBetween_(r[H.projSince], last)]);
+      if (Number(r[H.amp]) === 1) logs.push([last, id, room, 'amp', 'OFF', minutesBetween_(r[H.ampSince], last)]);
+      logs.push([last, id, room, 'cutout', 'POWER_OFF', '']);
+      r[H.proj] = 0; r[H.amp] = 0; r[H.power] = 0; r[H.powerSince] = last;
+      sh.getRange(i + 1, 1, 1, r.length).setValues([r]);
+    }
+    if (logs.length) {
+      const lg = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_LOG);
+      lg.getRange(lg.getLastRow() + 1, 1, logs.length, logs[0].length).setValues(logs);
+    }
+  } finally { lock.releaseLock(); }
+}
+
+function minutesBetween_(a, b) {
+  return a instanceof Date ? Math.max(0, Math.round((b - a) / 60000)) : '';
 }
 
 function sendLine_(text) {

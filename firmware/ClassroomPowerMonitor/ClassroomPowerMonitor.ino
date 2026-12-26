@@ -24,7 +24,7 @@ const char* WIFI_SSID  = "ใส่ชื่อ-WiFi";
 const char* WIFI_PASS  = "ใส่รหัส-WiFi";
 const char* SCRIPT_URL = "https://script.google.com/macros/s/ใส่_DEPLOYMENT_ID/exec";
 const char* DEVICE_KEY = "CHANGE-ME";    // เปลี่ยนเป็นรหัสของโรงเรียน (ห้าม commit ค่าจริง) ต้องตรงกับ CONFIG.DEVICE_KEY ใน Code.gs (ใช้แค่ a-z 0-9 -)
-const char* FW_VERSION = "1.1";
+const char* FW_VERSION = "1.2";
 
 const int PIN_PROJ = 34;   // ขา ADC1 (ใช้พร้อม WiFi ได้) — CT ของโปรเจกเตอร์
 const int PIN_AMP  = 35;   // ขา ADC1 — CT ของเครื่องเสียง

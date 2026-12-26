@@ -50,6 +50,7 @@
   .tt{background:#132a6e;border-radius:12px;padding:8px 12px;border-left:8px solid #2f9e44}
   .tt.on{background:#5a2a12;border-left-color:#ff8a4c}
   .tt.off{opacity:.55;border-left-color:#868e96}
+  .tt.cut{opacity:.75;border-left-color:#748ffc}
   .tt b{font-size:24px;display:block;line-height:1.2}
   .tt small{font-size:14px;opacity:.7;margin-left:6px;font-weight:400}
   .tt .d{display:flex;gap:6px;margin-top:4px}
@@ -84,6 +85,10 @@
   .room{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;border-top:4px solid var(--off)}
   .room.anyon{border-top-color:var(--on)}
   .room.offline{border-top-color:var(--na);background:#fafbfc}
+  .room.cutoff{border-top-color:#5c7cfa;background:#f5f7ff}
+  .pill.cut{background:#e5eaff;color:#364fc7}
+  .cutnote{margin-top:8px;font-size:12.5px;color:#364fc7}
+  .cutwarn{margin-top:6px;font-size:12.5px;background:#fff4e6;color:#c2410c;border-radius:8px;padding:4px 8px}
   .room.notinst{border-top-color:var(--line);border-style:dashed;background:transparent}
   .room h3{margin:0;font-size:17px;display:flex;justify-content:space-between;align-items:baseline;gap:6px}
   .room h3 .no{font-size:12px;font-weight:600;color:var(--blue);background:#e7edfb;border-radius:6px;padding:0 6px;margin-right:4px}
@@ -159,6 +164,7 @@
     <button class="chip" data-f="on">กำลังเปิด</button>
     <button class="chip" data-f="alloff">ปิดหมดแล้ว</button>
     <button class="chip" data-f="offline">ออฟไลน์</button>
+    <button class="chip" data-f="cutoff">คัตเอาต์ปิด</button>
     <button class="chip" data-f="repair">รอซ่อม</button>
     <button class="chip" data-f="notinst">ยังไม่ติดเซนเซอร์</button>
     <span class="grow"></span>
@@ -167,6 +173,12 @@
   </div>
 
   <div id="grid" class="grid"></div>
+
+  <section class="panel">
+    <h2>⚡ ตัดไฟขณะโปรเจกเตอร์เปิด — 7 วันล่าสุด</h2>
+    <p class="hint">ปิดคัตเอาต์ทั้งที่โปรเจกเตอร์ยังเปิด พัดลมไม่ได้ระบายความร้อน หลอดเสื่อมเร็ว — ควรแจ้งครูประจำห้อง/ครูที่สอนให้กดปิดเครื่องและรอ 1–2 นาทีก่อนปิดคัตเอาต์ (ต้องใส่แบตสำรองในกล่องบอร์ดจึงจะตรวจได้)</p>
+    <div id="cuts" class="empty">กำลังโหลด…</div>
+  </section>
 
   <section class="panel">
     <h2>🔍 อาจชำรุด — ติดเซนเซอร์แล้วแต่ไม่เคยเปิดเลย 7 วัน</h2>
@@ -234,7 +246,7 @@ async function loadStatus() {
 }
 
 async function loadUsage() {
-  try { S.usage = API_URL ? (await api('usage', '&days=7')).usage : demoUsage(); renderUsage(); }
+  try { S.usage = API_URL ? (await api('usage', '&days=7')).usage : demoUsage(); renderUsage(); render(); }
   catch (e) { $('usage').innerHTML = '<div class="err">โหลดสถิติไม่ได้: ' + esc(e.message) + '</div>'; }
 }
 
@@ -262,10 +274,11 @@ function pass(d) {
   if (f === 'repair') return pendingFix(d);
   if (!d.installed) return f === 'all';
   if (f === 'on') return d.proj || d.amp;
-  if (f === 'alloff') return d.online && !d.proj && !d.amp;
+  if (f === 'alloff') return (d.online || d.cutoff) && !d.proj && !d.amp;
+  if (f === 'cutoff') return d.cutoff;
   if (f === 'proj') return d.proj;
   if (f === 'amp') return d.amp;
-  if (f === 'offline') return !d.online;
+  if (f === 'offline') return !d.online && !d.cutoff;
   return true;
 }
 
@@ -275,6 +288,7 @@ function devRow(icon, label, on, sinceIso, amps, d, surveyVal) {
     const cls = t === 'ชำรุด' ? 'on' : t === 'มี' ? 'off' : 'na';
     return `<div class="dev"><span class="ic">${icon}</span>${label}<span class="pill ${cls}" title="จากแบบสำรวจ">${esc(t)}</span></div>`;
   }
+  if (d.cutoff) return `<div class="dev"><span class="ic">${icon}</span>${label}<span class="pill cut">ไฟถูกตัด</span></div>`;
   const cls = !d.online ? 'na' : on ? 'on' : 'off';
   const txt = !d.online ? (on ? 'เปิด?' : 'ไม่ทราบ') : on ? 'เปิด' : 'ปิด';
   const sub = on && d.online ? `<div class="sub">เปิดมา ${since(sinceIso)} · ${Number(amps).toFixed(2)} A</div>` : '';
@@ -297,23 +311,26 @@ function render() {
   $('sTotal').innerHTML = inst.length + (ds.length > inst.length ? ` <small>/ ${ds.length}</small>` : '');
   $('sProj').textContent = inst.filter(d => d.online && d.proj).length;
   $('sAmp').textContent = inst.filter(d => d.online && d.amp).length;
-  $('sOff').textContent = inst.filter(d => !d.online).length;
+  $('sOff').textContent = inst.filter(d => !d.online && !d.cutoff).length;
   $('sFix').textContent = ds.filter(pendingFix).length;
   $('modeBadge').innerHTML = (API_URL ? '' : '<span class="badge demo">โหมดตัวอย่าง</span> ') +
     (S.afterHours ? '<span class="badge after">นอกเวลาเรียน</span>' : '<span class="badge school">ในเวลาเรียน</span>');
 
-  const rank = d => !d.installed ? 3 : (d.online && (d.proj || d.amp)) ? 0 : !d.online ? 1 : 2;
+  const rank = d => !d.installed ? 3 : d.cutoff ? 2 : (d.online && (d.proj || d.amp)) ? 0 : !d.online ? 1 : 2;
   const list = ds.filter(pass).sort((a, b) => rank(a) - rank(b) || cmp(a.roomNo, b.roomNo) || cmp(a.room, b.room));
 
   $('grid').innerHTML = list.length ? list.map(d => {
-    const cls = !d.installed ? 'notinst' : !d.online ? 'offline' : (d.proj || d.amp) ? 'anyon' : '';
+    const cls = !d.installed ? 'notinst' : d.cutoff ? 'cutoff' : !d.online ? 'offline' : (d.proj || d.amp) ? 'anyon' : '';
+    const cuts = (S.usage && S.usage[d.id] && S.usage[d.id].cuts) || 0;
     const r = d.repair || {};
     const tip = d.installed ? `ID ${d.id}${d.rssi ? ' · WiFi ' + d.rssi + ' dBm' : ''}` : 'ยังไม่ติดเซนเซอร์ — สถานะอุปกรณ์มาจากแบบสำรวจของระบบแจ้งซ่อม';
     return `<div class="room ${cls}" title="${esc(tip)}">
       <h3><span>${d.roomNo ? `<span class="no">${esc(d.roomNo)}</span>` : ''}${esc(d.room)}</span><span class="loc">${esc(d.building)}${d.floor ? ' ชั้น ' + esc(d.floor) : ''}</span></h3>
       ${devRow('📽️', 'โปรเจกเตอร์', d.proj, d.projSince, d.projA, d, r.projector)}
       ${devRow('🔊', 'เครื่องเสียง', d.amp, d.ampSince, d.ampA, d, r.amp)}
-      ${d.installed && !d.online ? `<div class="offnote">📡 ขาดการติดต่อ · ล่าสุด ${hhmm(d.lastSeen)}</div>` : ''}
+      ${d.installed && !d.online && !d.cutoff ? `<div class="offnote">📡 ขาดการติดต่อ · ล่าสุด ${hhmm(d.lastSeen)}</div>` : ''}
+      ${d.cutoff ? `<div class="cutnote">⚡ คัตเอาต์ปิดอยู่ · ตั้งแต่ ${hhmm(d.cutSince)}</div>` : ''}
+      ${cuts ? `<div class="cutwarn">⚠️ ตัดไฟขณะโปรเจกเตอร์เปิด ${cuts} ครั้ง (7 วัน)</div>` : ''}
       ${!d.installed ? '<div class="offnote">ยังไม่ติดเซนเซอร์</div>' : ''}
       ${fixNote(d)}
       ${repLink(d)}
@@ -336,6 +353,13 @@ function renderUsage() {
     if (items.length) sus.push({ d, items });
   });
   sus.sort((x, y) => cmp(x.d.roomNo, y.d.roomNo));
+  const cutRows = Object.entries(S.usage || {}).filter(([id, u]) => byId[id] && u.cuts).map(([id, u]) => ({ d: byId[id], n: u.cuts }))
+    .sort((x, y) => y.n - x.n || cmp(x.d.roomNo, y.d.roomNo));
+  $('cuts').className = cutRows.length ? '' : 'empty';
+  $('cuts').innerHTML = cutRows.length
+    ? `<table><thead><tr><th>ห้อง</th><th>อาคาร</th><th>จำนวนครั้ง</th></tr></thead><tbody>` +
+      cutRows.map(r => `<tr><td><b>${esc(r.d.roomNo)} ${esc(r.d.room)}</b></td><td>${esc(r.d.building)}</td><td>${r.n} ครั้ง</td></tr>`).join('') + '</tbody></table>'
+    : 'ไม่มี — ทุกห้องปิดเครื่องก่อนปิดคัตเอาต์';
   $('suspect').className = sus.length ? '' : 'empty';
   $('suspect').innerHTML = sus.length
     ? `<table><thead><tr><th>ห้อง</th><th>อาคาร</th><th>ไม่มีการใช้งานเลย</th><th>สถานะเซนเซอร์</th></tr></thead><tbody>` +
@@ -381,8 +405,8 @@ function demoStatus() {
       const repair = { projector: roomNo === '254' ? 'ชำรุด' : 'มี', amp: tk.length ? 'ชำรุด' : 'มี', tickets: tk, state: tk.length ? 'pending' : '' };
       const base = { roomNo, room, building: 'อาคาร ' + roomNo[0], floor: roomNo[1], note: '', repair };
       if (rnd() < 0.15) return { ...base, id: '', installed: false, online: false, proj: false, amp: false };
-      const online = rnd() > 0.06, proj = rnd() < 0.3, amp = rnd() < 0.2;
-      return { ...base, id: 'A0B1C2' + (0x100000 + k).toString(16).toUpperCase().slice(-6), installed: true, online, proj, amp,
+      const cutoff = rnd() < 0.12, online = !cutoff && rnd() > 0.06, proj = !cutoff && rnd() < 0.3, amp = !cutoff && rnd() < 0.2;
+      return { ...base, id: 'A0B1C2' + (0x100000 + k).toString(16).toUpperCase().slice(-6), installed: true, online, cutoff, cutSince: new Date(now - rnd() * 5 * 3600e3).toISOString(), proj, amp,
         projSince: new Date(now - rnd() * 4 * 3600e3).toISOString(), ampSince: new Date(now - rnd() * 3 * 3600e3).toISOString(),
         projA: proj ? 1 + rnd() * 0.5 : 0.01, ampA: amp ? 0.12 + rnd() * 0.2 : 0, rssi: -50 - Math.round(rnd() * 30),
         lastSeen: new Date(now - (online ? rnd() * 4 : 30 + rnd() * 300) * 60000).toISOString() };
@@ -395,7 +419,7 @@ function demoUsage() {
   const u = {}; let s = 3; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
   (DEMO || demoStatus().devices).filter(d => d.installed).forEach(d => {
     const dead = rnd() < 0.06;
-    u[d.id] = { proj: dead ? 0 : Math.round(300 + rnd() * 1500), amp: dead || rnd() < 0.05 ? 0 : Math.round(rnd() * 900) };
+    u[d.id] = { proj: dead ? 0 : Math.round(300 + rnd() * 1500), amp: dead || rnd() < 0.05 ? 0 : Math.round(rnd() * 900), cuts: rnd() < 0.12 ? 1 + Math.floor(rnd() * 4) : 0 };
   });
   return u;
 }
@@ -406,7 +430,7 @@ function renderTV() {
   const onRooms = inst.filter(d => d.online && (d.proj || d.amp));
   $('tProj').textContent = inst.filter(d => d.online && d.proj).length;
   $('tAmp').textContent = inst.filter(d => d.online && d.amp).length;
-  $('tOff').textContent = inst.filter(d => !d.online).length;
+  $('tOff').textContent = inst.filter(d => !d.online && !d.cutoff).length;
   $('tFix').textContent = S.devices.filter(pendingFix).length;
   $('tvAlert').innerHTML = S.afterHours && onRooms.length
     ? `<div class="tvalert">นอกเวลาเรียน · ยังไม่ปิดเครื่อง ${onRooms.length} ห้อง: ${onRooms.map(d => esc(d.room)).join(', ')}</div>` : '';
@@ -414,10 +438,10 @@ function renderTV() {
   inst.forEach(d => (groups[d.building || 'ไม่ระบุอาคาร'] ||= []).push(d));
   $('tvBody').innerHTML = Object.keys(groups).sort(cmp).map(b => `<div class="tvb"><h2>${esc(b)}</h2><div class="tvgrid">` +
     groups[b].sort((x, y) => cmp(x.roomNo, y.roomNo) || cmp(x.room, y.room)).map(d => {
-      const cls = !d.online ? 'off' : (d.proj || d.amp) ? 'on' : '';
+      const cls = d.cutoff ? 'cut' : !d.online ? 'off' : (d.proj || d.amp) ? 'on' : '';
       const ind = (on, t) => `<span class="${d.online && on ? 'y' : ''}">${t}</span>`;
       return `<div class="tt ${cls}"><b>${esc(d.room)}<small>${esc(d.roomNo || '')}</small></b>
-        <div class="d">${d.online ? ind(d.proj, 'ภาพ') + ind(d.amp, 'เสียง') : '<span>ออฟไลน์</span>'}</div>
+        <div class="d">${d.cutoff ? '<span>คัตเอาต์ปิด</span>' : d.online ? ind(d.proj, 'ภาพ') + ind(d.amp, 'เสียง') : '<span>ออฟไลน์</span>'}</div>
         ${pendingFix(d) ? '<div class="fx">รอซ่อม</div>' : ''}</div>`;
     }).join('') + '</div></div>').join('');
 }

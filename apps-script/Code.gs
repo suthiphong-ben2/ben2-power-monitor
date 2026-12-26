@@ -41,7 +41,7 @@ const ROOM_HEADERS = ['roomNo', 'room', 'building', 'floor', 'projector', 'amp',
                       'problem', 'reporter', 'repairStatus', 'repairState', 'monitor', 'sourceSheet', 'syncedAt'];
 // ใส่ roomNo ไว้ท้ายสุด เพื่อไม่ให้ตำแหน่งคอลัมน์เดิม (alertDate = N) เลื่อน
 const DEV_HEADERS = ['id', 'room', 'building', 'floor', 'proj', 'amp', 'projSince', 'ampSince',
-                     'projA', 'ampA', 'rssi', 'fw', 'lastSeen', 'alertDate', 'note', 'roomNo'];
+                     'projA', 'ampA', 'rssi', 'fw', 'lastSeen', 'alertDate', 'note', 'roomNo', 'power', 'powerSince'];
 const LOG_HEADERS = ['timestamp', 'id', 'room', 'device', 'event', 'durationMin'];
 const DEVICE_LABEL = { proj: 'โปรเจกเตอร์', amp: 'เครื่องเสียง' };
 
@@ -218,8 +218,23 @@ function handleReport_(p) {
       row = data[r];
     }
     const roomName = roomLabel_(row, H);
-
     const logs = [];
+
+    // ---- คัตเอาต์ (บอร์ดที่มีแบตสำรองส่ง power=0 เมื่อไฟจากอะแดปเตอร์หาย) ----
+    const powerOn = p.power !== '0';
+    const powerKnown = H.power !== undefined && row[H.power] !== '' && row[H.power] !== null;
+    const wasPowerOn = !powerKnown || Number(row[H.power]) !== 0;
+    if (!powerOn) {
+      // ตัดไฟทั้งที่โปรเจกเตอร์ยังเปิด → หลอดเสื่อมเร็ว บันทึกไว้
+      if (wasPowerOn && (Number(row[H.proj]) === 1 || p.proj === '1')) logs.push([now, id, roomName, 'proj', 'CUT_ON', '']);
+      p = Object.assign({}, p, { proj: '0', amp: '0' });     // ไฟถูกตัด = ทุกเครื่องดับ
+    }
+    if (H.power !== undefined && (!powerKnown || powerOn !== wasPowerOn)) {
+      if (powerKnown || !powerOn) logs.push([now, id, roomName, 'cutout', powerOn ? 'POWER_ON' : 'POWER_OFF', '']);
+      row[H.power] = powerOn ? 1 : 0;
+      row[H.powerSince] = now;
+    }
+
     ['proj', 'amp'].forEach(k => {
       const sinceK = k + 'Since';
       const known = row[H[k]] !== '' && row[H[k]] !== null;
@@ -277,7 +292,7 @@ function getStatus_() {
   };
   const out = devices.map(d => ({
     id: d.id, roomNo: d.roomNo, room: d.room, building: d.building, floor: d.floor, note: d.note,
-    installed: true, online: d.online, proj: d.proj, amp: d.amp,
+    installed: true, online: d.online, cutoff: d.cutoff, cutSince: iso_(d.cutSince), proj: d.proj, amp: d.amp,
     projSince: iso_(d.projSince), ampSince: iso_(d.ampSince),
     projA: d.projA, ampA: d.ampA, rssi: d.rssi, lastSeen: iso_(d.lastSeen),
     repair: repairOf(d.roomNo),
@@ -323,6 +338,8 @@ function readDevices_(rooms) {
       rssi: Number(r[H.rssi]) || null,
       lastSeen,
       online: !!lastSeen && (now - lastSeen) < CONFIG.OFFLINE_MINUTES * 60000,
+      cutoff: H.power !== undefined && r[H.power] !== '' && Number(r[H.power]) === 0,
+      cutSince: H.powerSince !== undefined && r[H.powerSince] instanceof Date ? r[H.powerSince] : null,
       alertDate: r[H.alertDate] instanceof Date
         ? Utilities.formatDate(r[H.alertDate], CONFIG.TIMEZONE, 'yyyy-MM-dd')
         : String(r[H.alertDate] || ''),
@@ -349,6 +366,7 @@ function getUsage_(days) {
       const [ts, id, , device, event, dur] = logs[i];
       if (!(ts instanceof Date) || ts < from) break;
       if (event === 'OFF' && dur !== '') add(String(id), device, Number(dur) || 0);
+      if (event === 'CUT_ON') { add(String(id), 'proj', 0); usage[String(id)].cuts = (usage[String(id)].cuts || 0) + 1; }
     }
   }
   // รวมเวลาที่ยังเปิดค้างอยู่ตอนนี้ด้วย + ใส่ 0 ให้บอร์ดที่ไม่มีการใช้งานเลย (ใช้หา "อาจชำรุด")

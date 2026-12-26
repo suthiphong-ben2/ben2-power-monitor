@@ -9,21 +9,33 @@
   * เฟิร์มแวร์ตัวเดียวใช้ได้ทั้ง 51 ห้อง — ระบบแยกห้องด้วย MAC address ของบอร์ด
     พอบอร์ดส่งข้อมูลครั้งแรก จะมีแถวใหม่โผล่ในชีต Devices ให้ไปพิมพ์ชื่อห้องเอง
   * เปิด Serial Monitor (115200) เพื่อดูค่ากระแสจริงตอนปรับเกณฑ์ TH_PROJ / TH_AMP
+  * v1.1: รองรับแบตเตอรี่สำรอง (โมดูล mini UPS 5V + 18650) — ถ้าคัตเอาต์ถูกปิด บอร์ดยังมีไฟจากแบต
+    ตรวจว่าไฟจากอะแดปเตอร์หายทางขา PIN_MAINS แล้วส่ง "ไฟถูกตัด" ก่อนเข้าโหมดหลับ (deep sleep)
+    พอเปิดคัตเอาต์ ไฟกลับมา บอร์ดตื่นเองแล้วทำงานต่อ
 */
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include "esp_sleep.h"
 
 // ======================= ตั้งค่า =======================
 const char* WIFI_SSID  = "ใส่ชื่อ-WiFi";
 const char* WIFI_PASS  = "ใส่รหัส-WiFi";
 const char* SCRIPT_URL = "https://script.google.com/macros/s/ใส่_DEPLOYMENT_ID/exec";
 const char* DEVICE_KEY = "CHANGE-ME";    // เปลี่ยนเป็นรหัสของโรงเรียน (ห้าม commit ค่าจริง) ต้องตรงกับ CONFIG.DEVICE_KEY ใน Code.gs (ใช้แค่ a-z 0-9 -)
-const char* FW_VERSION = "1.0";
+const char* FW_VERSION = "1.1";
 
 const int PIN_PROJ = 34;   // ขา ADC1 (ใช้พร้อม WiFi ได้) — CT ของโปรเจกเตอร์
 const int PIN_AMP  = 35;   // ขา ADC1 — CT ของเครื่องเสียง
+
+// ---- แบตเตอรี่สำรอง / ตรวจคัตเอาต์ ----
+// ต่อ 5V จากอะแดปเตอร์ (ก่อนเข้าโมดูล UPS) ผ่านตัวแบ่งแรงดัน 10k/20k เข้าขานี้ — มีไฟ = HIGH, คัตเอาต์ปิด = LOW
+// ขานี้ต้องเป็นขา RTC (GPIO 32/33/25/26/27...) เพื่อใช้ปลุกบอร์ดจาก deep sleep
+const bool USE_MAINS_SENSE = true;   // ห้องที่ไม่ได้ใส่แบต หรือดึงไฟเลี้ยงจากก่อนคัตเอาต์ ให้ใส่ false
+const int  PIN_MAINS       = 33;
+const unsigned long MAINS_LOST_MS        = 1500;    // ไฟหายต่อเนื่องเกินนี้ = คัตเอาต์ถูกปิด (กันไฟกระพริบ)
+const unsigned long POWER_LOST_REPORT_MS = 90000;   // ใช้แบตพยายามส่งรายงานได้นานสุด 90 วินาที แล้วหลับ
 
 const float CT_AMPS_PER_VOLT = 5.0;   // SCT-013-005 = 5 A ต่อ 1 V  (ถ้าใช้ -010 ให้ใส่ 10.0)
 
@@ -56,7 +68,9 @@ Channel amp  = {"เครื่องเสียง", PIN_AMP,  TH_AMP,  false
 String deviceId;
 bool   needReport   = true;
 String reportReason = "boot";
-unsigned long lastRead = 0, lastReport = 0, lastAttempt = 0, wifiLostAt = 0, lastReconnect = 0;
+unsigned long lastRead = 0, lastReport = 0, lastAttempt = 0, wifiLostAt = 0, lastReconnect = 0, mainsLowSince = 0;
+
+bool mainsPresent() { return !USE_MAINS_SENSE || digitalRead(PIN_MAINS) == HIGH; }
 
 // วัดกระแส RMS: เก็บตัวอย่าง ~0.25 วินาที (ราว 12 ลูกคลื่นของไฟ 50 Hz) แล้วหาค่าเบี่ยงเบนจากค่าเฉลี่ย
 float readAmps(int pin) {
@@ -89,7 +103,7 @@ bool updateChannel(Channel &c, bool firstRun) {
   return false;
 }
 
-bool sendReport(const String &reason) {
+bool sendReport(const String &reason, bool powerOn = true) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
   String url = String(SCRIPT_URL) +
@@ -100,6 +114,7 @@ bool sendReport(const String &reason) {
                "&projA="  + String(proj.amps, 2) +
                "&ampA="   + String(amp.amps, 2) +
                "&rssi="   + String(WiFi.RSSI()) +
+               "&power="  + (powerOn ? "1" : "0") +
                "&fw="     + FW_VERSION +
                "&reason=" + reason;
 
@@ -117,11 +132,31 @@ bool sendReport(const String &reason) {
   return code == 200 && body.startsWith("ok");
 }
 
+// คัตเอาต์ถูกปิด: ใช้ไฟแบตส่งรายงาน "ไฟถูกตัด" (พร้อมสถานะก่อนตัดไฟ) แล้วหลับจนไฟกลับมา
+void handlePowerLoss() {
+  Serial.println("\n⚡ ไฟจากอะแดปเตอร์หาย (คัตเอาต์ถูกปิด) — ใช้ไฟแบต ส่งรายงาน");
+  unsigned long t0 = millis();
+  while (millis() - t0 < POWER_LOST_REPORT_MS) {
+    if (mainsPresent()) { Serial.println("ไฟกลับมาแล้ว ทำงานต่อ"); mainsLowSince = 0; return; }
+    if (WiFi.status() == WL_CONNECTED && sendReport("power_lost", false)) break;
+    if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
+    delay(3000);
+  }
+  if (mainsPresent()) { mainsLowSince = 0; return; }
+  Serial.println("หลับรอไฟกลับมา…");
+  Serial.flush();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_MAINS, 1);   // ตื่นเมื่อขา PIN_MAINS เป็น HIGH (ไฟกลับมา)
+  esp_deep_sleep_start();
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
+  if (USE_MAINS_SENSE) pinMode(PIN_MAINS, INPUT);
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -137,11 +172,21 @@ void setup() {
   updateChannel(proj, true);
   updateChannel(amp, true);
   needReport = true;
-  reportReason = "boot";
+  reportReason = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 ? "power_back" : "boot";
+
+  if (!mainsPresent()) handlePowerLoss();   // บูตขึ้นมาด้วยไฟแบต (เช่น เพิ่งใส่ถ่าน) ทั้งที่คัตเอาต์ปิดอยู่
 }
 
 void loop() {
   unsigned long now = millis();
+
+  // ตรวจคัตเอาต์
+  if (!mainsPresent()) {
+    if (mainsLowSince == 0) mainsLowSince = now;
+    else if (now - mainsLowSince >= MAINS_LOST_MS) { handlePowerLoss(); return; }
+  } else {
+    mainsLowSince = 0;
+  }
 
   // ดูแล WiFi
   if (WiFi.status() != WL_CONNECTED) {
@@ -172,7 +217,7 @@ void loop() {
   // ส่งข้อมูล (ถ้าล้มเหลวจะลองใหม่ทุก 10 วินาที และส่งสถานะล่าสุดเสมอ)
   if (needReport && now - lastAttempt >= RETRY_EVERY_MS) {
     lastAttempt = now;
-    if (sendReport(reportReason)) { needReport = false; lastReport = now; }
+    if (sendReport(reportReason, true)) { needReport = false; lastReport = now; }
   }
 
   delay(50);

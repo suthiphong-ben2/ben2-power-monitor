@@ -26,7 +26,10 @@ const CONFIG = {
   ALERT_AFTER: '16:30',          // จ-ศ หลังเวลานี้ ถ้ายังเปิดอยู่ → แจ้ง LINE
   OFFLINE_MINUTES: 3,            // ไม่ได้ยินจากบอร์ดเกินนี้ = ไม่มีไฟเข้าบอร์ด (บอร์ดส่ง heartbeat ทุก 1 นาที)
   SILENT_IS_CUTOFF: true,        // บอร์ดไม่มีแบต: เงียบเกิน OFFLINE_MINUTES ให้ถือว่าคัตเอาต์ถูกปิด
-  MAX_LINE_PER_DAY: 2,           // จำกัดจำนวนข้อความ LINE ต่อวัน (ประหยัดโควตาแพ็กเกจฟรี)
+  MAX_LINE_PER_DAY: 2,
+  OVER_AMPS: 3.0,                // กระแสเส้นใดเส้นหนึ่งเกินนี้ (A) = ใช้ไฟมากผิดปกติ (เช่น เสียบกาต้มน้ำ) — SCT-013-005 อ่านได้ถึงราว 5 A
+  OVER_MINUTES: 2,               // ต้องเกินต่อเนื่องนานเท่านี้ก่อนแจ้ง (กันไฟกระชากตอนเปิดเครื่อง)
+  OVER_LINE_PER_DAY: 2,          // โควตา LINE แยกสำหรับแจ้งกระแสเกิน (แจ้งห้องละไม่เกิน 1 ครั้ง/วัน)           // จำกัดจำนวนข้อความ LINE ต่อวัน (ประหยัดโควตาแพ็กเกจฟรี)
   DASHBOARD_URL: '',             // ใส่ลิงก์แดชบอร์ด (GitHub Pages) เพื่อแนบท้ายข้อความ LINE
 
   // ---- เชื่อมกับระบบแจ้งซ่อม ----
@@ -42,7 +45,7 @@ const ROOM_HEADERS = ['roomNo', 'room', 'building', 'floor', 'projector', 'amp',
                       'problem', 'reporter', 'repairStatus', 'repairState', 'monitor', 'sourceSheet', 'syncedAt'];
 // ใส่ roomNo ไว้ท้ายสุด เพื่อไม่ให้ตำแหน่งคอลัมน์เดิม (alertDate = N) เลื่อน
 const DEV_HEADERS = ['id', 'room', 'building', 'floor', 'proj', 'amp', 'projSince', 'ampSince',
-                     'projA', 'ampA', 'rssi', 'fw', 'lastSeen', 'alertDate', 'note', 'roomNo', 'power', 'powerSince'];
+                     'projA', 'ampA', 'rssi', 'fw', 'lastSeen', 'alertDate', 'note', 'roomNo', 'power', 'powerSince', 'overSince', 'overDate'];
 const LOG_HEADERS = ['timestamp', 'id', 'room', 'device', 'event', 'durationMin'];
 const DEVICE_LABEL = { proj: 'โปรเจกเตอร์', amp: 'เครื่องเสียง' };
 
@@ -220,6 +223,7 @@ function handleReport_(p) {
     }
     const roomName = roomLabel_(row, H);
     const logs = [];
+    var overAlert = null;
 
     // ---- คัตเอาต์ (บอร์ดที่มีแบตสำรองส่ง power=0 เมื่อไฟจากอะแดปเตอร์หาย) ----
     const powerOn = p.power !== '0';
@@ -255,6 +259,28 @@ function handleReport_(p) {
 
     row[H.projA] = Number(p.projA) || 0;
     row[H.ampA] = Number(p.ampA) || 0;
+
+    // ---- กระแสเกิน ----
+    const peakA = Math.max(row[H.projA], row[H.ampA]);
+    if (H.overSince !== undefined) {
+      if (peakA >= CONFIG.OVER_AMPS) {
+        const since = row[H.overSince] instanceof Date ? row[H.overSince] : null;
+        if (!since) row[H.overSince] = now;
+        else if (now - since >= CONFIG.OVER_MINUTES * 60000) {
+          const today = Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+          const last = row[H.overDate] instanceof Date
+            ? Utilities.formatDate(row[H.overDate], CONFIG.TIMEZONE, 'yyyy-MM-dd') : String(row[H.overDate] || '');
+          if (last !== today) {
+            const which = row[H.projA] >= row[H.ampA] ? 'proj' : 'amp';
+            logs.push([now, id, roomName, which, 'OVER', peakA.toFixed(2)]);
+            row[H.overDate] = today;
+            overAlert = { room: roomName, which, amps: peakA };
+          }
+        }
+      } else {
+        row[H.overSince] = '';
+      }
+    }
     row[H.rssi] = Number(p.rssi) || '';
     row[H.fw] = String(p.fw || '');
     row[H.lastSeen] = now;
@@ -264,10 +290,26 @@ function handleReport_(p) {
       const lg = ss.getSheetByName(SHEET_LOG);
       lg.getRange(lg.getLastRow() + 1, 1, logs.length, LOG_HEADERS.length).setValues(logs);
     }
+    if (overAlert) { lock.releaseLock(); sendOverAlert_(overAlert, now); return 'ok'; }
     return 'ok';
   } finally {
-    lock.releaseLock();
+    try { lock.releaseLock(); } catch (e) {}
   }
+}
+
+/* แจ้ง LINE เมื่อกระแสเกิน (ใช้โควตาแยกจากการแจ้ง "ยังไม่ปิดเครื่อง") */
+function sendOverAlert_(a, now) {
+  const today = Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const props = PropertiesService.getScriptProperties();
+  const key = 'LINE_OVER_' + today;
+  const sent = Number(props.getProperty(key)) || 0;
+  if (sent >= CONFIG.OVER_LINE_PER_DAY) return;
+  const what = a.which === 'proj' ? DEVICE_LABEL.proj : 'เต้าเสียบ' + DEVICE_LABEL.amp;
+  const amps = a.amps >= 4.8 ? 'มากกว่า 5' : a.amps.toFixed(1);
+  let msg = '🔥 ใช้ไฟมากผิดปกติ\n• ' + a.room + ' — ' + what + ' ' + amps + ' A นานเกิน ' + CONFIG.OVER_MINUTES + ' นาที' +
+            '\nอาจมีการเสียบเครื่องใช้ไฟฟ้ากำลังสูง (กาต้มน้ำ/เครื่องทำความร้อน) หรืออุปกรณ์ผิดปกติ กรุณาตรวจสอบ';
+  if (CONFIG.DASHBOARD_URL) msg += '\n\nดูสถานะ: ' + CONFIG.DASHBOARD_URL;
+  if (sendLine_(msg)) props.setProperty(key, String(sent + 1));
 }
 
 function roomLabel_(row, H) {
@@ -293,7 +335,7 @@ function getStatus_() {
   };
   const out = devices.map(d => ({
     id: d.id, roomNo: d.roomNo, room: d.room, building: d.building, floor: d.floor, note: d.note,
-    installed: true, online: d.online, cutoff: d.cutoff, cutSince: iso_(d.cutSince), proj: d.proj, amp: d.amp,
+    installed: true, online: d.online, over: d.online && d.over, cutoff: d.cutoff, cutSince: iso_(d.cutSince), proj: d.proj, amp: d.amp,
     projSince: iso_(d.projSince), ampSince: iso_(d.ampSince),
     projA: d.projA, ampA: d.ampA, rssi: d.rssi, lastSeen: iso_(d.lastSeen),
     repair: repairOf(d.roomNo),
@@ -339,6 +381,7 @@ function readDevices_(rooms) {
       rssi: Number(r[H.rssi]) || null,
       lastSeen,
       online: !!lastSeen && (now - lastSeen) < CONFIG.OFFLINE_MINUTES * 60000,
+      over: (Number(r[H.projA]) || 0) >= CONFIG.OVER_AMPS || (Number(r[H.ampA]) || 0) >= CONFIG.OVER_AMPS,
       cutoff: H.power !== undefined && r[H.power] !== '' && Number(r[H.power]) === 0,
       cutSince: H.powerSince !== undefined && r[H.powerSince] instanceof Date ? r[H.powerSince] : null,
       alertDate: r[H.alertDate] instanceof Date
@@ -385,6 +428,7 @@ function getUsage_(days) {
 function checkAlerts() {
   const now = new Date();
   markSilentAsCutoff_(now);
+  cleanupCounters_(Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd'));
   if (!isAfterHours_(now)) return;
 
   const today = Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyy-MM-dd');
@@ -487,7 +531,8 @@ function testLine() {
 function cleanupCounters_(today) {
   const props = PropertiesService.getScriptProperties();
   Object.keys(props.getProperties())
-    .filter(k => k.indexOf('LINE_COUNT_') === 0 && k !== 'LINE_COUNT_' + today)
+    .filter(k => (k.indexOf('LINE_COUNT_') === 0 && k !== 'LINE_COUNT_' + today) ||
+                 (k.indexOf('LINE_OVER_') === 0 && k !== 'LINE_OVER_' + today))
     .forEach(k => props.deleteProperty(k));
 }
 

@@ -88,6 +88,7 @@
   .room.cutoff{border-top-color:#5c7cfa;background:#f5f7ff}
   .pill.cut{background:#e5eaff;color:#364fc7}
   .cutnote{margin-top:8px;font-size:12.5px;color:#364fc7}
+  .overnote{margin-top:8px;font-size:12.5px;font-weight:600;color:#c92a2a;background:#fff5f5;border-radius:6px;padding:4px 8px}
   .cutwarn{margin-top:6px;font-size:12.5px;background:#fff4e6;color:#c2410c;border-radius:8px;padding:4px 8px}
   .room.notinst{border-top-color:var(--line);border-style:dashed;background:transparent}
   .room h3{margin:0;font-size:17px;display:flex;justify-content:space-between;align-items:baseline;gap:6px}
@@ -329,6 +330,7 @@ function render() {
       ${devRow('📽️', 'โปรเจกเตอร์', d.proj, d.projSince, d.projA, d, r.projector)}
       ${devRow('🔊', 'เครื่องเสียง', d.amp, d.ampSince, d.ampA, d, r.amp)}
       ${d.installed && !d.online && !d.cutoff ? `<div class="offnote">📡 ขาดการติดต่อ · ล่าสุด ${hhmm(d.lastSeen)}</div>` : ''}
+      ${d.over ? `<div class="overnote">🔥 ใช้ไฟมากผิดปกติ · ${Math.max(d.projA||0, d.ampA||0) >= 4.8 ? 'มากกว่า 5' : Math.max(d.projA||0, d.ampA||0).toFixed(1)} A</div>` : ''}
       ${d.cutoff ? `<div class="cutnote">⚡ คัตเอาต์ปิดอยู่ · ตั้งแต่ ${hhmm(d.cutSince)}</div>` : ''}
       ${cuts ? `<div class="cutwarn">⚠️ ตัดไฟขณะโปรเจกเตอร์เปิด ${cuts} ครั้ง (7 วัน)</div>` : ''}
       ${!d.installed ? '<div class="offnote">ยังไม่ติดเซนเซอร์</div>' : ''}
